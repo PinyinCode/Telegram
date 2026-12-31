@@ -30,7 +30,7 @@ else:
 CONFIG, HISTORY, FILES = BASE / "config.json", BASE / "history.jsonl", BASE / "tai_lieu"
 PORT = int(os.environ.get("TV_PORT", 8765))
 URL = f"http://127.0.0.1:{PORT}/"
-VERSION = "3.6"  # tăng số này mỗi lần phát hành bản mới
+VERSION = "3.7"  # tăng số này mỗi lần phát hành bản mới
 SETUP = "SmartHocTap-Setup.exe"
 GREETING = "Chúc chị Ngọc học tốt!"  # lời chúc mặc định, bố mẹ sửa được
 REPO = "PinyinCode/Telegram"  # kho GitHub chứa bản cập nhật
@@ -46,7 +46,7 @@ READ = BASE / "da_doc.json"
 SHOTS = BASE / "bai_lam"  # ảnh chụp bài làm
 seen_keys = set()
 state = {"status": "Đang kết nối", "seen": time.time(), "rev": 0, "update": None, "note": "", "shot": None}
-tg = {"client": None, "loop": None, "wake": None, "lock": None, "login": None}
+tg = {"client": None, "loop": None, "wake": None, "lock": None, "login": None, "delete_handler": None, "delete_chats": ()}
 app = {"window": None, "mini": None, "minimized": False, "hidden": False, "quitting": False, "full": False, "opened": 0}
 
 
@@ -133,7 +133,7 @@ async def get_client():
     async with tg["lock"]:
         if tg["client"] is None:
             tg["client"] = TelegramClient(str(SESSION.with_suffix("")), int(config["api_id"]),
-                                          config["api_hash"], receive_updates=False)
+                                          config["api_hash"], receive_updates=True)
         if not tg["client"].is_connected():
             await tg["client"].connect()
         return tg["client"]
@@ -297,6 +297,58 @@ def delete(ids):
         write_history()
 
 
+def remove_remote_messages(chat, ids):
+    """Đồng bộ tin đã bị xoá trên Telegram khỏi lịch sử và tệp cục bộ."""
+    keys = [f"{chat}:{int(mid)}" for mid in ids]
+    removed = False
+    with lock:
+        for key in keys:
+            m = messages.pop(key, None)
+            if not m:
+                continue
+            removed = True
+            seen_keys.discard(key)
+            path = local_path(m)
+            if path:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        if removed:
+            READ.write_text(json.dumps(sorted(seen_keys)), encoding="utf-8")
+            write_history()
+            changed_data()
+    return removed
+
+
+async def register_delete_updates(client):
+    """Nhận cập nhật xoá tin realtime cho các nhóm đang được chọn."""
+    from telethon import events
+    chats = tuple(sorted(int(x) for x in config.get("chats", [])))
+    if tg.get("delete_chats") == chats and tg.get("delete_handler"):
+        return
+
+    old = tg.get("delete_handler")
+    if old:
+        try:
+            client.remove_event_handler(old)
+        except Exception:
+            pass
+
+    if not chats:
+        tg.update(delete_handler=None, delete_chats=())
+        return
+
+    async def on_deleted(event):
+        chat = event.chat_id
+        if chat is not None and int(chat) in chats:
+            remove_remote_messages(int(chat), event.deleted_ids)
+
+    handler = on_deleted
+    client.add_event_handler(handler, events.MessageDeleted(chats=list(chats)))
+    tg.update(delete_handler=handler, delete_chats=chats)
+
+
 def store(m):
     """Lưu một tin. Trả về "new", "edited" hoặc None nếu không có gì đổi."""
     key = f"{m['chat_id']}:{m['id']}"
@@ -331,10 +383,21 @@ async def sync(client, chat):
     last = config.get("last_id", {}).get(str(chat))
     if last is None and chat <= -10**12:  # nhóm lớn: tiếp tục từ lịch sử đã có
         last = max((m["id"] for m in messages.values() if m["chat_id"] == chat), default=None)
-    found = {x.id: x for x in await client.get_messages(chat, limit=30 if last else 100)}
-    if last:  # tất cả tin sau lần nhận cuối; 30 tin gần nhất ở trên để bắt tin đã sửa
+    # Luôn tải 100 tin gần nhất để phát hiện tin bị xoá khi PC mất kết nối.
+    found = {x.id: x for x in await client.get_messages(chat, limit=100)}
+    if last:
         async for x in client.iter_messages(chat, min_id=last, reverse=True):
             found[x.id] = x
+
+    # Tin cục bộ nằm trong cửa sổ đã kiểm tra nhưng không còn trên Telegram: gỡ khỏi PC.
+    if found:
+        low, high = min(found), max(found)
+        with lock:
+            stale = [m["id"] for m in messages.values()
+                     if m["chat_id"] == chat and low <= m["id"] <= high and m["id"] not in found]
+        if stale:
+            remove_remote_messages(chat, stale)
+
     title = groups.get(str(chat), "Nhóm")
     pending, popup = [], False
     for x in sorted(found.values(), key=lambda x: x.id):
@@ -377,6 +440,7 @@ async def worker():
         if config.get("logged_in"):
             try:
                 client = await get_client()
+                await register_delete_updates(client)
                 if not await client.is_user_authorized():
                     config["logged_in"] = False
                     save_config()
