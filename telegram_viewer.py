@@ -30,7 +30,7 @@ else:
 CONFIG, HISTORY, FILES = BASE / "config.json", BASE / "history.jsonl", BASE / "tai_lieu"
 PORT = int(os.environ.get("TV_PORT", 8765))
 URL = f"http://127.0.0.1:{PORT}/"
-VERSION = "3.12"  # tăng số này mỗi lần phát hành bản mới
+VERSION = "3.13"  # tăng số này mỗi lần phát hành bản mới
 SETUP = "SmartHocTap-Setup.exe"
 GREETING = "Chúc chị Ngọc học tốt!"  # lời chúc mặc định, bố mẹ sửa được
 REPO = "PinyinCode/Telegram"  # kho GitHub chứa bản cập nhật
@@ -1264,6 +1264,30 @@ aside .theme{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:10
 aside .theme button{min-width:0;width:100%;padding:5px 0;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:clip}
 
 .down{position:fixed;right:20px;bottom:20px;z-index:30;width:56px;height:56px;padding:0;border-radius:50%;text-align:center;font-size:30px;font-weight:800;background:var(--accent);color:var(--card);box-shadow:0 6px 20px #0005}.down:hover{background:var(--accent);filter:brightness(1.1)}.down[hidden]{display:none}
+/* thanh kéo: vạch mảnh, tay nắm ở giữa; đứng yên khi thanh bên cuộn */
+@media(min-width:701px){aside{z-index:25;border-right-width:1px}
+.sidebar-resize{position:fixed;top:0;bottom:0;right:auto;left:calc(var(--sidebar-width,250px) - 6px);width:12px;height:auto}
+.sidebar-resize:before{content:"";position:absolute;top:50%;left:50%;width:6px;height:44px;transform:translate(-50%,-50%);border-radius:6px;background:var(--mute);opacity:.45;z-index:1;transition:height .15s,opacity .15s,background .15s}
+.sidebar-resize:hover:before,.sidebar-resize:focus-visible:before,body.resizing-sidebar .sidebar-resize:before{height:64px;opacity:1;background:var(--accent)}
+body.resizing-sidebar .sidebar-resize:after{background:var(--accent)}}
+@media(min-width:701px) and (max-width:1000px){.sidebar-resize{left:calc(var(--sidebar-width,224px) - 6px)}}
+aside,aside .tabs{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+/* tin đã đọc thu gọn để tin chưa đọc nổi bật */
+article:not(.unread){padding:8px 14px;margin-bottom:6px;border-width:1px;border-radius:14px;font-size:13.5px;line-height:1.4;box-shadow:none}
+article:not(.unread) .meta{font-size:11.5px}article:not(.unread) p{margin-top:2px}
+article:not(.unread) img,.grid article:not(.unread) img{max-height:120px;margin-top:6px}.grid article:not(.unread) img{height:100px}
+article:not(.unread) .file{margin-top:6px;padding:6px 10px}article:not(.unread) .ext{font-size:11px;padding:3px 6px}
+article:not(.unread) .mark{margin-top:2px;padding:2px 8px;border:0;font-size:11.5px}
+article.picking:not(.unread){padding-left:48px}article.chosen:not(.unread){border-color:var(--accent)}
+/* nhóm không chọn nhỏ hẳn lại */
+aside .tabs button:not(.on),.sticky .tabs button:not(.on){font-size:11.5px;font-weight:600;padding:2px 10px;border-width:1px;opacity:.7}
+aside .tabs button:not(.on):hover,aside .tabs button:not(.on):has(.badge),.sticky .tabs button:not(.on):has(.badge){opacity:1}
+aside .tabs button.on,.sticky .tabs button.on{font-size:15px;padding:11px 12px}
+.tabs button:not(.on) .badge{font-size:11px;min-width:18px;padding:0 4px}
+.row.group:has(>input[type=checkbox]:not(:checked)){margin-top:2px;padding-bottom:2px;opacity:.6;flex-wrap:nowrap}
+.row.group:has(>input[type=checkbox]:not(:checked))>input:not([type=checkbox]){padding:2px 8px;font-size:12px}
+.row.group:has(>input[type=checkbox]:not(:checked))>input.alias{display:none}
+.row.group:has(>input[type=checkbox]:not(:checked))>button{padding:2px 8px;font-size:12px}
 </style></head><body><div id="root"></div><script>
 const $=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
 const post=(url,data={})=>fetch(url,{method:"POST",headers:{"X-App":"1","Content-Type":"application/json"},body:JSON.stringify(data)}).then(r=>r.json());
@@ -1443,7 +1467,7 @@ function card(m){
  }
  if(m.unread){a.classList.add("unread");a.prepend($("span",{className:"new",textContent:"MỚI"}))}
  a.querySelectorAll("a").forEach(l=>l.addEventListener("click",e=>openLink(e,m,l.href_raw)));
- if(!picking)a.append($("button",{className:"mark"+(m.unread?" todo":""),textContent:m.unread?"✓ Con đọc rồi":"Đã đọc ✓ · bấm để đánh dấu chưa đọc",onclick:()=>setRead([m],m.unread)}));
+ if(!picking)a.append($("button",{className:"mark"+(m.unread?" todo":""),textContent:m.unread?"✓ Con đọc rồi":"Đã đọc ✓",title:m.unread?"":"Bấm để đánh dấu chưa đọc",onclick:()=>setRead([m],m.unread)}));
  if(picking){
   a.classList.add("picking");if(picked.has(m.key))a.classList.add("chosen");
   a.prepend($("input",{type:"checkbox",checked:picked.has(m.key),ariaLabel:"Chọn tin"}));
