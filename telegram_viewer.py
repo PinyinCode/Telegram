@@ -30,7 +30,7 @@ else:
 CONFIG, HISTORY, FILES = BASE / "config.json", BASE / "history.jsonl", BASE / "tai_lieu"
 PORT = int(os.environ.get("TV_PORT", 8765))
 URL = f"http://127.0.0.1:{PORT}/"
-VERSION = "2.5"  # cập nhật từ xa, giữ nguyên nền giao diện 2.4
+VERSION = "2.6"  # cập nhật từ xa, giữ nguyên nền giao diện 2.4
 SETUP = "SmartHocTap-Setup.exe"
 REPO = "PinyinCode/Telegram"  # kho GitHub chứa bản cập nhật
 SESSION = BASE / "telegram.session"  # ai có tệp này là vào được tài khoản
