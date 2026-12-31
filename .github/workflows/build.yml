@@ -1,0 +1,67 @@
+name: Tao bo cai Smart Hoc Tap
+
+on:
+  push:
+    branches: [main]
+    paths: [telegram_viewer.py, setup.iss, icon.ico, .github/workflows/build.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Cai thu vien
+        run: python -m pip install pyinstaller pywebview "telethon<2"
+
+      - name: Tao file exe
+        run: python -m PyInstaller --noconfirm --onedir --noconsole --name SmartHocTap --icon icon.ico telegram_viewer.py
+
+      - name: Ghi so phien ban
+        run: python telegram_viewer.py --version-iss
+
+      - name: Dong goi bo cai
+        shell: pwsh
+        run: |
+          $paths = "${env:ProgramFiles}\Inno Setup 7\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          $iscc = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = $paths | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          & $iscc setup.iss
+          exit $LASTEXITCODE
+
+      - name: Tao version.json
+        run: python telegram_viewer.py --manifest
+
+      - name: Luu bo cai de tai ve
+        uses: actions/upload-artifact@v7
+        with:
+          name: SmartHocTap
+          path: installer/
+
+      - name: Phat hanh
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python -c "import telegram_viewer as t; print(t.VERSION)")
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "::warning::Da co ban v$version. Tang VERSION trong telegram_viewer.py de phat hanh ban moi."
+          else
+            gh release create "v$version" installer/SmartHocTap-Setup.exe installer/version.json \
+              --title "Smart Hoc Tap $version" --notes "Ban $version" --target "$GITHUB_SHA"
+          fi
