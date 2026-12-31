@@ -951,7 +951,8 @@ function shell(){
  ui.auto=tool("",async()=>{await post("/api/autostart",{on:!data.autostart});last="";refresh()});
  parent.append(ui.auto);
  ui.check=tool("🔄 Kiểm tra cập nhật",async()=>{ui.note.textContent="Đang kiểm tra cập nhật...";await post("/api/update");setTimeout(()=>{last="";refresh()},1500)});ui.note=$("div",{className:"meta"});
- const foot=$("div",{className:"foot"},parent,ui.check,ui.note,
+ parent.append(ui.check,ui.note);
+ const foot=$("div",{className:"foot"},parent,
   data.app?"":tool("🔔 Bật thông báo",()=>window.Notification&&Notification.requestPermission()),
   themePicker(),
   tool("🔎 Chữ to / nhỏ",()=>{const big=store.get("big")!="1";store.set("big",big?"1":"0");document.documentElement.style.zoom=big?1.15:1}),
