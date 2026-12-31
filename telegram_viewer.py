@@ -30,7 +30,7 @@ else:
 CONFIG, HISTORY, FILES = BASE / "config.json", BASE / "history.jsonl", BASE / "tai_lieu"
 PORT = int(os.environ.get("TV_PORT", 8765))
 URL = f"http://127.0.0.1:{PORT}/"
-VERSION = "3.5"  # tăng số này mỗi lần phát hành bản mới
+VERSION = "3.6"  # tăng số này mỗi lần phát hành bản mới
 SETUP = "SmartHocTap-Setup.exe"
 GREETING = "Chúc chị Ngọc học tốt!"  # lời chúc mặc định, bố mẹ sửa được
 REPO = "PinyinCode/Telegram"  # kho GitHub chứa bản cập nhật
@@ -1008,6 +1008,10 @@ aside .tabs button{display:flex;align-items:center;justify-content:space-between
 .sidebar-resize:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 body.resizing-sidebar{cursor:col-resize!important;user-select:none!important}
 @media(max-width:700px){.sidebar-resize{display:none}}
+/* Giữ đủ ba nút giao diện khi thanh bên thu hẹp */
+aside .theme{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%;min-width:0;gap:2px}
+aside .theme button{min-width:0;width:100%;padding:5px 0;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:clip}
+
 .down{position:fixed;right:20px;bottom:20px;z-index:30;width:56px;height:56px;padding:0;border-radius:50%;text-align:center;font-size:30px;font-weight:800;background:var(--accent);color:var(--card);box-shadow:0 6px 20px #0005}.down:hover{background:var(--accent);filter:brightness(1.1)}.down[hidden]{display:none}
 </style></head><body><div id="root"></div><script>
 const $=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
@@ -1021,7 +1025,7 @@ function applyTheme(){const t=theme();document.documentElement.classList.toggle(
 systemDark.addEventListener("change",applyTheme);applyTheme();
 function themePicker(){
  const box=$("div",{className:"theme",role:"group",ariaLabel:"Giao diện"});
- const draw=()=>box.replaceChildren(...[["light","☀️ Sáng"],["dark","🌙 Tối"],["auto","💻 Máy"]].map(([k,t])=>$("button",{textContent:t,className:theme()==k?"on":"",onclick:()=>{store.set("theme",k);applyTheme();draw()}})));
+ const draw=()=>box.replaceChildren(...[["light","☀️ Sáng"],["dark","🌙 Tối"],["auto","💻 Auto"]].map(([k,t])=>$("button",{textContent:t,className:theme()==k?"on":"",onclick:()=>{store.set("theme",k);applyTheme();draw()}})));
  draw();return box}
 function setBig(big){const r=document.documentElement;r.style.zoom=big?1.15:1;r.style.setProperty("--zoom",big?1.15:1)}
 setBig(store.get("big")=="1");
