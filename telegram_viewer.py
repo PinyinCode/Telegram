@@ -30,7 +30,7 @@ else:
 CONFIG, HISTORY, FILES = BASE / "config.json", BASE / "history.jsonl", BASE / "tai_lieu"
 PORT = int(os.environ.get("TV_PORT", 8765))
 URL = f"http://127.0.0.1:{PORT}/"
-VERSION = "3.18"  # tăng số này mỗi lần phát hành bản mới
+VERSION = "3.19"  # tăng số này mỗi lần phát hành bản mới
 SETUP = "SmartHocTap-Setup.exe"
 GREETING = "Chúc chị Ngọc học tốt!"  # lời chúc mặc định, bố mẹ sửa được
 REPO = "PinyinCode/Telegram"  # kho GitHub chứa bản cập nhật
@@ -1324,6 +1324,14 @@ aside .foot button.i-quit:hover{color:#d92d5b}
 .i-shot{--i:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%20stroke%3D%27black%27%20stroke-width%3D%272%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%27M3%207h4l2-3h6l2%203h4v13H3zM12%2017a3.5%203.5%200%201%200%200-7%203.5%203.5%200%200%200%200%207%27/%3E%3C/svg%3E")}
 .i-zoom{--i:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%20stroke%3D%27black%27%20stroke-width%3D%272%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%27M11%2018a7%207%200%201%200%200-14%207%207%200%200%200%200%2014zM16%2016l5%205M8%2011h6M11%208v6%27/%3E%3C/svg%3E")}
 .i-quit{--i:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%20stroke%3D%27black%27%20stroke-width%3D%272%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Cpath%20d%3D%27M10%204H4v16h6M16%208l4%204-4%204M20%2012H9%27/%3E%3C/svg%3E")}
+.launch{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;padding:16px;background:#1c2030b3;cursor:wait}
+.launch-card{background:var(--card);border:3px solid var(--accent);border-radius:28px;padding:24px 32px;max-width:360px;text-align:center;animation:pop .25s ease-out}
+.launch-card strong{display:block;font-size:20px;color:var(--accent)}.launch-card p{margin:8px 0 14px}
+.rocket{font-size:64px;line-height:1.3;animation:fly 1.1s ease-in-out infinite}
+.dots i{display:inline-block;width:12px;height:12px;margin:0 4px;border-radius:50%;background:#ff9f43;animation:hop .9s infinite}
+.dots i:nth-child(2){background:#5b4be0;animation-delay:.15s}.dots i:nth-child(3){background:#1f8a4c;animation-delay:.3s}
+@keyframes fly{50%{transform:translateY(-14px) rotate(8deg)}}@keyframes hop{40%{transform:translateY(-10px)}}@keyframes pop{from{opacity:0;transform:scale(.85)}}
+@media(prefers-reduced-motion:reduce){.launch *{animation:none!important}}
 </style></head><body><div id="root"></div><script>
 const $=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
 const post=(url,data={})=>fetch(url,{method:"POST",headers:{"X-App":"1","Content-Type":"application/json"},body:JSON.stringify(data)}).then(r=>r.json());
@@ -1429,7 +1437,25 @@ function openViewer(start){
  if(store.get("big")=="1")box.style.zoom=1/1.15;
  addEventListener("keydown",key,true);addEventListener("resize",resize);
  document.body.append(box);document.body.style.overflow="hidden";viewer=box;load()}
-async function openFile(m){const r=await post("/api/open",{id:m.key});if(r.error)alert(r.error);else if(m.unread)setRead([m],true)}
+// màn chờ khi mở ứng dụng ngoài: chỉ cho mở một lần, ẩn khi ứng dụng hiện lên (hoặc sau 8 giây)
+let launching=false;
+async function launch(m,url,body){
+ if(launching)return;launching=true;
+ const start=Date.now(),sub=$("p",{textContent:"Con chờ một chút, không cần bấm thêm nhé!"}),
+  box=$("div",{className:"launch",role:"status"},$("div",{className:"launch-card"},
+   $("div",{className:"rocket",textContent:"🚀"}),$("strong",{textContent:"Đang mở cho con đây..."}),sub,
+   $("div",{className:"dots"},$("i"),$("i"),$("i"))));
+ let timer,away=false;
+ const hide=()=>{clearTimeout(timer);removeEventListener("blur",left);box.remove();launching=false},
+  left=()=>{away=true;clearTimeout(timer);timer=setTimeout(hide,Math.max(1500,3000-(Date.now()-start)))};
+ addEventListener("blur",left);
+ (document.fullscreenElement||document.body).append(box);
+ let r;try{r=await post(url,body)}catch(e){r={error:"Không liên lạc được với ứng dụng."}}
+ if(r.error){hide();alert(r.error);return}
+ if(!away)timer=setTimeout(hide,8000);
+ setTimeout(()=>{sub.textContent="Sắp xong rồi, chờ thêm tí xíu!"},4000);
+ if(m.unread)setRead([m],true)}
+function openFile(m){return launch(m,"/api/open",{id:m.key})}
 // xem tệp ngay trong ứng dụng: PDF, video, nhạc, văn bản; loại khác thì mở ngoài hoặc tải về
 async function openDoc(m){
  if(viewer)return;
@@ -1448,7 +1474,7 @@ async function openDoc(m){
  if(!src){const r=await post("/api/fetch",{id:m.key});if(viewer!==box)return;if(r.error)return say("Chưa tải được tệp này.");src=r.file}
  if(plain){const text=await(await fetch(src)).text();body.replaceChildren($("pre",{textContent:text.slice(0,200000)}))}
  else body.replaceChildren(video?$("video",{src,controls:true}):audio?$("audio",{src,controls:true}):$("iframe",{src,title:m.name}))}
-async function openLink(e,m,url){e.preventDefault();const r=await post("/api/link",{url});if(r.error)alert(r.error);else if(m.unread)setRead([m],true)}
+function openLink(e,m,url){e.preventDefault();return launch(m,"/api/link",{url})}
 // khung xem lại ảnh bài làm trước khi gửi
 let modal=null,shotName=null;
 function shotDialog(){
