@@ -30,7 +30,7 @@ else:
 CONFIG, HISTORY, FILES = BASE / "config.json", BASE / "history.jsonl", BASE / "tai_lieu"
 PORT = int(os.environ.get("TV_PORT", 8765))
 URL = f"http://127.0.0.1:{PORT}/"
-VERSION = "3.10"  # tăng số này mỗi lần phát hành bản mới
+VERSION = "3.11"  # tăng số này mỗi lần phát hành bản mới
 SETUP = "SmartHocTap-Setup.exe"
 GREETING = "Chúc chị Ngọc học tốt!"  # lời chúc mặc định, bố mẹ sửa được
 REPO = "PinyinCode/Telegram"  # kho GitHub chứa bản cập nhật
@@ -349,6 +349,48 @@ async def register_delete_updates(client):
     tg.update(delete_handler=handler, delete_chats=chats)
 
 
+async def register_message_updates(client):
+    """Đăng ký nhận tin mới và tin chỉnh sửa ngay qua Telegram updates."""
+    from telethon import events
+    chats = tuple(sorted(int(x) for x in config.get("chats", [])))
+    if tg.get("message_chats") == chats and tg.get("message_handlers"):
+        return
+
+    for handler in tg.get("message_handlers", []):
+        try:
+            client.remove_event_handler(handler)
+        except Exception:
+            pass
+    tg["message_handlers"] = []
+    tg["message_chats"] = chats
+    if not chats:
+        return
+
+    async def on_message(event):
+        chat = event.chat_id
+        if chat is None or int(chat) not in chats:
+            return
+        msg = event.message
+        try:
+            from telethon.utils import get_display_name
+            sender = get_display_name(msg.sender) if msg.sender else msg.post_author or "Thành viên"
+        except Exception:
+            sender = msg.post_author or "Thành viên"
+        item = parse(msg, int(chat), groups.get(str(chat), "Nhóm"), sender)
+        if not item:
+            return
+        result = store(item)
+        if result == "new":
+            notify()
+        if item.get("media"):
+            asyncio.create_task(fetch(item, msg))
+
+    new_handler = on_message
+    edit_handler = on_message
+    client.add_event_handler(new_handler, events.NewMessage(chats=list(chats), incoming=True))
+    client.add_event_handler(edit_handler, events.MessageEdited(chats=list(chats)))
+    tg["message_handlers"] = [new_handler, edit_handler]
+
 def store(m):
     """Lưu một tin. Trả về "new", "edited" hoặc None nếu không có gì đổi."""
     key = f"{m['chat_id']}:{m['id']}"
@@ -519,7 +561,7 @@ async def load_groups(client):
 
 
 async def worker():
-    """Cứ 20 giây lấy tin của các nhóm đã chọn."""
+    """Nhận tin realtime; quét dự phòng mỗi 60 giây để bù khi mất kết nối."""
     listed = False
     while not app["quitting"]:
         tg["wake"].clear()
@@ -527,6 +569,7 @@ async def worker():
             try:
                 client = await get_client()
                 await register_delete_updates(client)
+                await register_message_updates(client)
                 if not await client.is_user_authorized():
                     config["logged_in"] = False
                     save_config()
@@ -552,7 +595,7 @@ async def worker():
             except Exception:
                 state["status"] = "Mất mạng, đang thử lại"
         try:
-            await asyncio.wait_for(tg["wake"].wait(), 20)
+            await asyncio.wait_for(tg["wake"].wait(), 60)
         except asyncio.TimeoutError:
             pass
 
