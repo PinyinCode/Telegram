@@ -30,7 +30,7 @@ else:
 CONFIG, HISTORY, FILES = BASE / "config.json", BASE / "history.jsonl", BASE / "tai_lieu"
 PORT = int(os.environ.get("TV_PORT", 8765))
 URL = f"http://127.0.0.1:{PORT}/"
-VERSION = "3.2"  # tăng số này mỗi lần phát hành bản mới
+VERSION = "3.3"  # tăng số này mỗi lần phát hành bản mới
 SETUP = "SmartHocTap-Setup.exe"
 REPO = "PinyinCode/Telegram"  # kho GitHub chứa bản cập nhật
 SESSION = BASE / "telegram.session"  # ai có tệp này là vào được tài khoản
@@ -574,11 +574,14 @@ def capture():
 async def send_work(chat, path, caption):
     """Gửi tin nhắn (kèm ảnh bài làm nếu có) vào một nhóm bố mẹ đã chọn."""
     client = await get_client()
+    alias = config.get("aliases", {}).get(str(chat), "")
+    if alias:  # tên gửi kèm: Telegram vẫn hiện tên tài khoản, nên ghi tên con ở đầu tin
+        caption = f"{alias}:\n{caption}" if caption else alias
     if path:
         sent = await client.send_file(chat, str(path), caption=caption, parse_mode=None)
     else:
         sent = await client.send_message(chat, caption, parse_mode=None)
-    m = parse(sent, chat, groups.get(str(chat), "Nhóm"), "Con")
+    m = parse(sent, chat, groups.get(str(chat), "Nhóm"), alias or "Con")
     if m:
         store(m)
         mark_read([f"{chat}:{m['id']}"])  # tin của con, không báo là chưa đọc
@@ -688,7 +691,7 @@ class Handler(BaseHTTPRequestHandler):
                            "autostart": autostart_cache[0], "opened": app["opened"],
                            "sig": sig, "version": VERSION, "repo": config.get("repo", REPO),
                            "update": state["update"], "note": state["note"],
-                           "shot": state["shot"], "allow_send": not config.get("send_off"),
+                           "shot": state["shot"], "allow_send": not config.get("send_off"), "aliases": config.get("aliases", {}),
                            "capture": os.name == "nt" and bool(app["window"]),
                            "items": [public(m) for m in items]})
         elif self.path.startswith("/file/"):
@@ -778,6 +781,8 @@ class Handler(BaseHTTPRequestHandler):
                 config["send_off"] = not data.get("allow_send", True)
                 config["names"] = {str(k): str(v).strip()[:60] for k, v in data.get("names", {}).items()
                                    if str(k) in groups and str(v).strip()}
+                config["aliases"] = {str(k): " ".join(str(v).split())[:40] for k, v in data.get("aliases", {}).items()
+                                     if str(k) in groups and str(v).strip()}
                 save_config()
             wake()
         elif self.path == "/api/read":
@@ -966,7 +971,7 @@ main{padding-top:0;padding-bottom:0;display:flex;flex-direction:column}main>*{fl
 .sticky .tools{margin:8px 0 0}.sticky #search,.sticky .tools select{border-width:2px;border-radius:999px;padding:7px 14px;font-size:15px;background:var(--card)}
 .compose{position:sticky;bottom:0;z-index:20;margin-top:auto;background:var(--bg);border-top:2px solid var(--line);padding:8px 0 10px}.compose[hidden]{display:none}.crow{display:flex;gap:6px;align-items:flex-end}
 .compose textarea{flex:1;min-width:0;resize:none;font:inherit;color:inherit;background:var(--card);border:2px solid var(--line);border-radius:20px;padding:8px 14px}.compose select{max-width:30%;border:2px solid var(--line);padding:9px 8px;font-size:14px}.compose select[hidden]{display:none}
-.compose button{border:2px solid var(--line);background:var(--card);white-space:nowrap}.compose button[hidden]{display:none}.compose .send{background:var(--accent);border-color:var(--accent);color:var(--card);font-weight:800}.cnote:empty{display:none}.cnote{padding:0 6px 4px}
+.compose button{border:2px solid var(--line);background:var(--card);white-space:nowrap}.compose button[hidden]{display:none}.compose .send{background:var(--accent);border-color:var(--accent);color:var(--card);font-weight:800}.row.group{flex-wrap:wrap;padding-bottom:8px;border-bottom:1px solid var(--line)}.row.group>input.alias{order:5;flex-basis:100%;margin-left:24px}.cnote:empty{display:none}.cnote{padding:0 6px 4px}
 /* nhóm đang chọn to và đậm, nhóm khác nhỏ lại */
 aside .tabs button,.sticky .tabs button{font-size:12.5px;font-weight:600;padding:4px 10px;opacity:.85}
 aside .tabs button.on,.sticky .tabs button.on{font-size:16px;font-weight:800;padding:11px 12px;opacity:1;box-shadow:0 4px 12px #0003}
@@ -1139,7 +1144,9 @@ function shotDialog(){
     send.disabled=true;err.textContent="Đang gửi...";
     let r;try{r=await post("/api/send",{shot:shotName,chat:chat.value,caption:caption.value})}catch(e){r={error:"Không liên lạc được với ứng dụng."}}
     send.disabled=false;err.textContent=r.error||"";if(!r.error){last="";await refresh();alert("Đã gửi bài. Giỏi lắm!")}}});
-   box.append(chat,caption,$("div",{className:"row"},send,again,cancel),err)}}
+   const who=$("p",{className:"meta"}),sign=()=>who.textContent=data.aliases[chat.value]?"Gửi với tên: "+data.aliases[chat.value]:"";
+   chat.onchange=sign;sign();
+   box.append(chat,who,caption,$("div",{className:"row"},send,again,cancel),err)}}
  modal=$("div",{className:"modal"},box);document.body.append(modal)}
 function inTab(){return data.items.filter(m=>tab=="all"||String(m.chat_id)==tab)}
 function shown(){return ordered(inTab().filter(m=>{const h=haystack(m);return FILTERS[filter][1](m)&&words().every(w=>h.includes(w))}))}
@@ -1206,7 +1213,7 @@ const narrow=matchMedia("(max-width:700px)");
 function placeTabs(){if(!ui)return;narrow.matches?ui.bar.before(ui.tabs):ui.groupHead.after(ui.tabs)}
 narrow.addEventListener("change",placeTabs);
 function composer(){
- const to=$("select",{ariaLabel:"Gửi vào nhóm",onchange:()=>note.textContent=""}),note=$("div",{className:"meta cnote"});
+ const to=$("select",{ariaLabel:"Gửi vào nhóm",onchange:()=>{note.textContent="";fillComposer()}}),note=$("div",{className:"meta cnote"});
  const text=$("textarea",{rows:1,maxLength:4000,ariaLabel:"Tin nhắn",oninput:()=>{note.textContent="";text.style.height="auto";text.style.height=Math.min(text.scrollHeight+4,120)+"px"},
   onkeydown:e=>{if(e.key=="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();send.click()}}});
  const target=()=>to.hidden?(tab=="all"?data.chats[0]:tab):to.value;
@@ -1228,7 +1235,8 @@ function fillComposer(){
   to.replaceChildren($("option",{value:"",textContent:"Chọn nhóm…"}),...data.chats.map(id=>$("option",{value:id,textContent:data.groups[id]||"Nhóm"})));
   to.value=data.chats.includes(old)?old:""}
  to.hidden=tab!="all"||data.chats.length<2;
- ui.text.placeholder=to.hidden?"Nhắn vào "+(data.groups[tab=="all"?data.chats[0]:tab]||"nhóm")+"…":"Nhập tin nhắn…"}
+ const chat=to.hidden?(tab=="all"?data.chats[0]:tab):to.value,as=data.aliases[chat]?" với tên "+data.aliases[chat]:"";
+ ui.text.placeholder=to.hidden?"Nhắn vào "+(data.groups[chat]||"nhóm")+as+"…":"Nhập tin nhắn"+as+"…"}
 function shell(){
  ui={nav:{},list:$("div"),count:$("span"),tabs:$("div",{className:"tabs"}),alertText:$("strong"),title:$("h2"),status:$("span",{className:"status"})};
  const nav=$("nav");
@@ -1292,12 +1300,14 @@ function pinForm(box){
   action("Mở cài đặt","/api/unlock",()=>({pin:draft.pin}),r=>useGroups(r.groups),err),err)}
 function groupForm(box){
  box.append($("h2",{textContent:"Cài đặt nhóm"}),$("p",{className:"meta",textContent:"Chỉ nhóm được tick mới hiện cho con. Sửa tên hoặc bấm mũi tên để sắp xếp."}));
+ draft.aliases??={...data.aliases};
  const rows=$("div");
  const draw=()=>rows.replaceChildren(...draft.order.map((id,n)=>{
   const move=d=>{const o=draft.order;[o[n],o[n+d]]=[o[n+d],o[n]];draw()};
-  return $("div",{className:"row"},
+  return $("div",{className:"row group"},
    $("input",{type:"checkbox",ariaLabel:"Hiện nhóm",checked:draft.on.has(id),onchange:e=>e.target.checked?draft.on.add(id):draft.on.delete(id)}),
    $("input",{value:draft.names[id],placeholder:draft.groups[id],ariaLabel:"Tên nhóm",maxLength:60,oninput:e=>draft.names[id]=e.target.value}),
+   $("input",{className:"alias",value:draft.aliases[id]||"",placeholder:"Tên khi con nhắn (vd: chị Ngọc)",ariaLabel:"Tên gửi kèm",maxLength:40,oninput:e=>draft.aliases[id]=e.target.value}),
    $("button",{textContent:"↑",ariaLabel:"Đưa lên",disabled:n==0,onclick:()=>move(-1)}),
    $("button",{textContent:"↓",ariaLabel:"Đưa xuống",disabled:n==draft.order.length-1,onclick:()=>move(1)}))}));
  draw();
@@ -1309,7 +1319,7 @@ function groupForm(box){
  draft.allow??=data.allow_send;
  box.append(rows,draft.order.length?"":$("p",{textContent:"Tài khoản này chưa ở trong nhóm nào."}),
   $("label",{className:"pick row"},$("input",{type:"checkbox",checked:draft.allow,onchange:e=>draft.allow=e.target.checked}),$("span",{textContent:"Cho phép con gửi tin nhắn và ảnh bài làm vào nhóm (gửi bằng tài khoản đang đăng nhập)"})),
-  action("Lưu","/api/groups",()=>({pin:draft.pin,allow_send:draft.allow,chats:draft.order.filter(id=>draft.on.has(id)),names:Object.fromEntries(Object.entries(draft.names).filter(([id,v])=>v!=draft.groups[id]))}),()=>{tab="all";picked.clear();known=null;close()},err),
+  action("Lưu","/api/groups",()=>({pin:draft.pin,allow_send:draft.allow,aliases:draft.aliases,chats:draft.order.filter(id=>draft.on.has(id)),names:Object.fromEntries(Object.entries(draft.names).filter(([id,v])=>v!=draft.groups[id]))}),()=>{tab="all";picked.clear();known=null;close()},err),
   err,$("button",{textContent:"Đăng xuất Telegram",onclick:async()=>{if(!confirm("Đăng xuất khỏi Telegram trên máy này?"))return;const r=await post("/api/logout",{pin:draft.pin});if(r.error){err.textContent=r.error;return}draft=null;last="";refresh()}}))}
 function setup(){
  draft=draft||newDraft();
