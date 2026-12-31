@@ -30,7 +30,7 @@ else:
 CONFIG, HISTORY, FILES = BASE / "config.json", BASE / "history.jsonl", BASE / "tai_lieu"
 PORT = int(os.environ.get("TV_PORT", 8765))
 URL = f"http://127.0.0.1:{PORT}/"
-VERSION = "3.7"  # tăng số này mỗi lần phát hành bản mới
+VERSION = "3.8"  # tăng số này mỗi lần phát hành bản mới
 SETUP = "SmartHocTap-Setup.exe"
 GREETING = "Chúc chị Ngọc học tốt!"  # lời chúc mặc định, bố mẹ sửa được
 REPO = "PinyinCode/Telegram"  # kho GitHub chứa bản cập nhật
@@ -46,7 +46,7 @@ READ = BASE / "da_doc.json"
 SHOTS = BASE / "bai_lam"  # ảnh chụp bài làm
 seen_keys = set()
 state = {"status": "Đang kết nối", "seen": time.time(), "rev": 0, "update": None, "note": "", "shot": None}
-tg = {"client": None, "loop": None, "wake": None, "lock": None, "login": None, "delete_handler": None, "delete_chats": ()}
+tg = {"client": None, "loop": None, "wake": None, "lock": None, "login": None, "delete_handler": None, "delete_chats": (), "sync_lock": None, "reconciling": False}
 app = {"window": None, "mini": None, "minimized": False, "hidden": False, "quitting": False, "full": False, "opened": 0}
 
 
@@ -420,6 +420,91 @@ async def sync(client, chat):
         await fetch(m, x)
 
 
+async def reconcile_all():
+    """Đối chiếu toàn bộ lịch sử các nhóm đã chọn với Telegram (Telegram là nguồn chuẩn)."""
+    client = await get_client()
+    if not await client.is_user_authorized():
+        raise RuntimeError("Tài khoản Telegram chưa đăng nhập.")
+    chats = list(config.get("chats", []))
+    if not chats:
+        raise RuntimeError("Chưa chọn nhóm Telegram.")
+
+    checked = restored = removed = edited = 0
+    async with tg["sync_lock"]:
+        tg["reconciling"] = True
+        try:
+            for index, chat in enumerate(chats, 1):
+                title = groups.get(str(chat), "Nhóm")
+                state["status"] = f"Đang đối chiếu {index}/{len(chats)}: {title}"
+                changed_data()
+
+                # Bỏ dấu xoá cục bộ để tin còn trên Telegram có thể được khôi phục.
+                prefix = f"{chat}:"
+                with lock:
+                    old_deleted = config.get("deleted", [])
+                    config["deleted"] = [key for key in old_deleted if not str(key).startswith(prefix)]
+                    if config["deleted"] != old_deleted:
+                        save_config()
+
+                remote_ids = set()
+                pending = []
+                from telethon.utils import get_display_name
+                async for msg in client.iter_messages(chat):
+                    remote_ids.add(msg.id)
+                    checked += 1
+                    sender = get_display_name(msg.sender) if msg.sender else ""
+                    item = parse(msg, chat, title, sender or msg.post_author or title)
+                    if item:
+                        key = f"{chat}:{msg.id}"
+                        result = store(item)
+                        if result == "new":
+                            restored += 1
+                        elif result == "edited":
+                            edited += 1
+                        if key in messages and item.get("media"):
+                            path = local_path(item)
+                            if path and not path.exists() and item.get("size", 0) <= LIMIT:
+                                pending.append((item, msg))
+                    if checked % 100 == 0:
+                        state["status"] = f"Đang đối chiếu {title}: {checked} tin..."
+                        changed_data()
+
+                # Telegram là nguồn chuẩn: gỡ khỏi PC tin không còn tồn tại trên Telegram.
+                with lock:
+                    stale = [m["id"] for m in messages.values()
+                             if m["chat_id"] == chat and m["id"] not in remote_ids]
+                if stale:
+                    removed += len(stale)
+                    remove_remote_messages(chat, stale)
+
+                for item, msg in pending:
+                    await fetch(item, msg)
+
+                if remote_ids:
+                    with lock:
+                        config.setdefault("last_id", {})[str(chat)] = max(remote_ids)
+                        save_config()
+
+            state["status"] = "online"
+            state["note"] = (f"Đối chiếu xong: {checked} tin đã kiểm tra, "
+                             f"{restored} tin khôi phục, {edited} tin cập nhật, "
+                             f"{removed} tin đã xoá khỏi PC theo Telegram.")
+        finally:
+            tg["reconciling"] = False
+            changed_data()
+
+
+def manual_reconcile():
+    """Chạy đối chiếu từ luồng HTTP mà không chặn giao diện."""
+    try:
+        future = asyncio.run_coroutine_threadsafe(reconcile_all(), tg["loop"])
+        future.result(3600)
+    except Exception as e:
+        state["status"] = "Không đối chiếu được Telegram"
+        state["note"] = f"Đối chiếu thất bại: {type(e).__name__}: {e}"
+        changed_data()
+
+
 async def load_groups(client):
     """Danh sách tên nhóm của tài khoản (chỉ tên, không đọc tin)."""
     found = {}
@@ -451,12 +536,16 @@ async def worker():
                     failed = []
                     for chat in list(config.get("chats", [])):
                         try:
-                            await sync(client, chat)
+                            async with tg["sync_lock"]:
+                                if tg.get("reconciling"):
+                                    break
+                                await sync(client, chat)
                         except (OSError, asyncio.TimeoutError):
                             raise
                         except Exception:
                             failed.append(groups.get(str(chat), str(chat)))
-                    state["status"] = "Không đọc được: " + ", ".join(failed) if failed else "online"
+                    if not tg.get("reconciling"):
+                        state["status"] = "Không đọc được: " + ", ".join(failed) if failed else "online"
             except ImportError:
                 state["status"] = "Thiếu thư viện telethon"
             except Exception:
@@ -471,7 +560,7 @@ def start_telegram():
     ready = threading.Event()
 
     async def main_loop():
-        tg.update(loop=asyncio.get_running_loop(), wake=asyncio.Event(), lock=asyncio.Lock())
+        tg.update(loop=asyncio.get_running_loop(), wake=asyncio.Event(), lock=asyncio.Lock(), sync_lock=asyncio.Lock())
         ready.set()
         await worker()
 
@@ -863,6 +952,11 @@ class Handler(BaseHTTPRequestHandler):
             path = run(fetch(m)) if m and m["chat_id"] in config.get("chats", []) else None
             return self.send({"file": "/file/" + quote(path.name)} if path
                              else {"error": "Chưa tải được ảnh này."})
+        elif self.path == "/api/reconcile":
+            if tg.get("reconciling"):
+                return self.send({"error": "Đang đối chiếu Telegram, vui lòng chờ."})
+            threading.Thread(target=manual_reconcile, daemon=True).start()
+            return self.send({"started": True})
         elif self.path == "/api/update":
             threading.Thread(target=update, args=(True, bool(data.get("install"))), daemon=True).start()
         elif self.path == "/api/link":
@@ -1320,7 +1414,7 @@ function fillComposer(){
  const chat=to.hidden?(tab=="all"?data.chats[0]:tab):to.value,as=data.aliases[chat]?" với tên "+data.aliases[chat]:"";
  ui.text.placeholder=to.hidden?"Nhắn vào "+(data.groups[chat]||"nhóm")+as+"…":"Nhập tin nhắn"+as+"…"}
 function shell(){
- ui={nav:{},list:$("div"),count:$("span"),tabs:$("div",{className:"tabs"}),alertText:$("strong"),title:$("h2"),status:$("span",{className:"status"})};
+ ui={nav:{},list:$("div"),count:$("span"),tabs:$("div",{className:"tabs"}),alertText:$("strong"),title:$("h2"),status:$("button",{className:"status",type:"button",title:"Đối chiếu toàn bộ tin với Telegram",onclick:async()=>{if(!confirm("Đối chiếu toàn bộ lịch sử với Telegram? Tin đã xoá trên Telegram sẽ bị xoá khỏi PC; tin PC đã xoá nhưng còn trên Telegram sẽ được khôi phục."))return;ui.status.disabled=true;ui.status.textContent="Đang đối chiếu Telegram...";let r;try{r=await post("/api/reconcile",{})}catch(e){r={error:"Không liên lạc được với ứng dụng."}}ui.status.disabled=false;if(r.error)alert(r.error);last="";refresh()}})};
  const resizeHandle=$("div",{className:"sidebar-resize",role:"separator",tabIndex:0,ariaLabel:"Kéo để thay đổi độ rộng thanh công cụ bên trái",title:"Kéo trái/phải để thay đổi độ rộng"});
  const applySidebarWidth=value=>{const width=Math.max(180,Math.min(420,Number(value)||250));document.querySelector(".app")?.style.setProperty("--sidebar-width",width+"px");return width};
  const savedWidth=Number(store.get("sidebarWidth"));let drag=null;
@@ -1446,7 +1540,7 @@ async function refresh(){
  if(text==last)return;last=text;data=JSON.parse(text);sig=data.sig;
  if(!data.setup||!data.chats.length||choosing){ui=null;return setup()}
  if(!ui)shell();
- ui.status.textContent=data.status=="online"?"● Đang cập nhật":data.status;
+ ui.status.textContent=(data.status=="online"?"● Đang cập nhật":data.status)+"  ↻";
  ui.note.textContent="Phiên bản "+data.version+(data.note?" · "+data.note:"");
  ui.parent.textContent="👨‍👩‍👧 Dành cho bố mẹ"+(data.update?" 🔴":"");
  ui.check.textContent=data.update?"⬇️ Cập nhật lên bản "+data.update:"🔄 Cập nhật ứng dụng";
