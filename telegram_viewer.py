@@ -500,6 +500,7 @@ def manual_reconcile():
         future = asyncio.run_coroutine_threadsafe(reconcile_all(), tg["loop"])
         future.result(3600)
     except Exception as e:
+        tg["reconciling"] = False
         state["status"] = "Không đối chiếu được Telegram"
         state["note"] = f"Đối chiếu thất bại: {type(e).__name__}: {e}"
         changed_data()
@@ -955,6 +956,9 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/reconcile":
             if tg.get("reconciling"):
                 return self.send({"error": "Đang đối chiếu Telegram, vui lòng chờ."})
+            tg["reconciling"] = True
+            state["status"] = "Đang chuẩn bị đối chiếu Telegram..."
+            changed_data()
             threading.Thread(target=manual_reconcile, daemon=True).start()
             return self.send({"started": True})
         elif self.path == "/api/update":
