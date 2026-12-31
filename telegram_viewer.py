@@ -30,11 +30,12 @@ else:
 CONFIG, HISTORY, FILES = BASE / "config.json", BASE / "history.jsonl", BASE / "tai_lieu"
 PORT = int(os.environ.get("TV_PORT", 8765))
 URL = f"http://127.0.0.1:{PORT}/"
-VERSION = "3.11"  # tăng số này mỗi lần phát hành bản mới
+VERSION = "3.12"  # tăng số này mỗi lần phát hành bản mới
 SETUP = "SmartHocTap-Setup.exe"
 GREETING = "Chúc chị Ngọc học tốt!"  # lời chúc mặc định, bố mẹ sửa được
 REPO = "PinyinCode/Telegram"  # kho GitHub chứa bản cập nhật
 SESSION = BASE / "telegram.session"  # ai có tệp này là vào được tài khoản
+FAST_CHECK = 3  # giây giữa hai lần hỏi tin mới
 LIMIT = 100 * 1024 * 1024  # không tự tải tệp lớn hơn mức này
 # Chỉ tải/mở các loại tệp học tập, không bao giờ mở chương trình
 SAFE = set(".pdf .doc .docx .xls .xlsx .ppt .pptx .odt .ods .odp .txt .csv .rtf .epub "
@@ -387,7 +388,7 @@ async def register_message_updates(client):
 
     new_handler = on_message
     edit_handler = on_message
-    client.add_event_handler(new_handler, events.NewMessage(chats=list(chats), incoming=True))
+    client.add_event_handler(new_handler, events.NewMessage(chats=list(chats)))
     client.add_event_handler(edit_handler, events.MessageEdited(chats=list(chats)))
     tg["message_handlers"] = [new_handler, edit_handler]
 
@@ -460,6 +461,45 @@ async def sync(client, chat):
         notify()
     for m, x in pending:
         await fetch(m, x)
+
+
+async def pull_new(client, chat):
+    """Hỏi nhanh các tin mới hơn mốc đã đồng bộ, phòng khi Telegram đẩy cập nhật trễ."""
+    from telethon.utils import get_display_name
+    last = config.get("last_id", {}).get(str(chat))
+    if not last:  # chưa có mốc: để sync() lo lần đầu
+        return
+    popup, pending = False, []
+    for x in reversed(list(await client.get_messages(chat, min_id=last, limit=30))):
+        sender = get_display_name(x.sender) if x.sender else ""
+        title = groups.get(str(chat), "Nhóm")
+        m = parse(x, chat, title, sender or x.post_author or title)
+        if m and store(m) == "new":
+            popup = True
+            if m.get("media"):
+                pending.append((m, x))
+    if popup:
+        notify()  # báo trước, tải tệp sau
+    for m, x in pending:
+        asyncio.create_task(fetch(m, x))
+    # không ghi last_id ở đây: sync() vẫn quét đủ để không sót tin
+
+
+async def fast_loop():
+    """Cứ 3 giây kiểm tra tin mới của các nhóm đã chọn."""
+    while not app["quitting"]:
+        delay = FAST_CHECK
+        client = tg["client"]
+        if config.get("logged_in") and client and client.is_connected():
+            try:
+                for chat in list(config.get("chats", [])):
+                    if tg.get("reconciling"):
+                        break
+                    async with tg["sync_lock"]:
+                        await pull_new(client, chat)
+            except Exception:
+                delay = 30  # mất mạng hoặc Telegram yêu cầu chờ: giãn ra
+        await asyncio.sleep(delay)
 
 
 async def reconcile_all():
@@ -606,7 +646,11 @@ def start_telegram():
     async def main_loop():
         tg.update(loop=asyncio.get_running_loop(), wake=asyncio.Event(), lock=asyncio.Lock(), sync_lock=asyncio.Lock())
         ready.set()
-        await worker()
+        fast = asyncio.create_task(fast_loop())
+        try:
+            await worker()
+        finally:
+            fast.cancel()
 
     threading.Thread(target=lambda: asyncio.run(main_loop()), daemon=True).start()
     ready.wait()
@@ -1605,7 +1649,7 @@ async function refresh(){
  if(reopened){filter=tab="all";query="";document.getElementById("search").value=""}
  list();
  if(first||reopened)pinNewest();else if(sort=="old"&&!words().length&&atEnd&&fresh.length)scrollTo(0,document.body.scrollHeight)}
-const timer=setInterval(refresh,2000);refresh();
+const timer=setInterval(refresh,1000);refresh();
 </script></body></html>"""
 
 
@@ -1618,7 +1662,7 @@ const post=u=>fetch(u,{method:"POST",headers:{"X-App":"1"},body:"{}"});
 const open_=document.getElementById("open"),shot=document.getElementById("shot");
 open_.onclick=()=>post("/api/show");shot.onclick=()=>post("/api/capture");
 async function poll(){try{const d=await(await fetch("/api/mini")).json();open_.textContent=d.unread?"🔔 "+d.unread+" tin mới":"📚 Mở bài học";open_.classList.toggle("new",d.unread>0);shot.hidden=!d.capture}catch(e){}}
-setInterval(poll,2000);poll();
+setInterval(poll,1000);poll();
 </script></body></html>"""
 
 
