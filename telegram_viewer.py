@@ -1,6 +1,6 @@
 """Smart Học Tập: xem tài liệu từ các nhóm Telegram được bố mẹ chọn (đăng nhập tài khoản Telegram).
 Python 3.8+, telethon và pywebview. Giao diện chạy tại 127.0.0.1 (chỉ máy này).
-Bấm X chỉ ẩn cửa sổ, ứng dụng vẫn nhận tin; muốn tắt hẳn thì bấm "Thoát"."""
+Bấm X hoặc thu nhỏ: hiện nút nổi ở góc màn hình, ứng dụng vẫn nhận tin; muốn tắt hẳn thì bấm "Thoát"."""
 import asyncio
 import hashlib
 import hmac
@@ -30,7 +30,7 @@ else:
 CONFIG, HISTORY, FILES = BASE / "config.json", BASE / "history.jsonl", BASE / "tai_lieu"
 PORT = int(os.environ.get("TV_PORT", 8765))
 URL = f"http://127.0.0.1:{PORT}/"
-VERSION = "2.9"  # tăng số này mỗi lần phát hành bản mới
+VERSION = "3.0"  # tăng số này mỗi lần phát hành bản mới
 SETUP = "SmartHocTap-Setup.exe"
 REPO = "PinyinCode/Telegram"  # kho GitHub chứa bản cập nhật
 SESSION = BASE / "telegram.session"  # ai có tệp này là vào được tài khoản
@@ -42,10 +42,11 @@ SAFE = set(".pdf .doc .docx .xls .xlsx .ppt .pptx .odt .ods .odp .txt .csv .rtf 
 lock = threading.RLock()
 config, messages, groups = {}, {}, {}
 READ = BASE / "da_doc.json"
+SHOTS = BASE / "bai_lam"  # ảnh chụp bài làm
 seen_keys = set()
-state = {"status": "Đang kết nối", "seen": time.time(), "rev": 0, "update": None, "note": ""}
+state = {"status": "Đang kết nối", "seen": time.time(), "rev": 0, "update": None, "note": "", "shot": None}
 tg = {"client": None, "loop": None, "wake": None, "lock": None, "login": None}
-app = {"window": None, "hidden": False, "quitting": False, "full": False, "opened": 0}
+app = {"window": None, "mini": None, "minimized": False, "hidden": False, "quitting": False, "full": False, "opened": 0}
 
 
 def changed_data():
@@ -337,7 +338,7 @@ async def sync(client, chat):
                 config["last_id"][str(chat)] = newest
                 save_config()
     if popup:
-        show_window()
+        notify()
     for m, x in pending:
         await fetch(m, x)
 
@@ -461,11 +462,111 @@ def toggle_fullscreen():
 
 
 def show_window():
-    """Hiện lại cửa sổ nếu đang ẩn."""
-    if app["window"] and app["hidden"]:
-        app["hidden"] = False
+    """Hiện lại cửa sổ nếu đang ẩn hoặc thu nhỏ, và cất nút nổi."""
+    window = app["window"]
+    if not window:
+        return
+    if app["hidden"] or app["minimized"]:
         app["opened"] += 1  # giao diện sẽ kéo tới tin mới nhất
-        app["window"].show()
+        window.show()
+        if app["minimized"]:
+            window.restore()
+    app["hidden"] = app["minimized"] = False
+    if app["mini"]:
+        app["mini"].hide()
+
+
+def place_mini():
+    """Đưa nút nổi xuống góc dưới bên phải, ngay trên thanh tác vụ."""
+    try:
+        from System import Action
+        from System.Drawing import Point
+        from System.Windows.Forms import Screen
+        form = app["mini"].native
+
+        def move():
+            area = Screen.PrimaryScreen.WorkingArea
+            form.Location = Point(area.Right - form.Width - 12, area.Bottom - form.Height - 12)
+
+        form.BeginInvoke(Action(move))
+    except Exception:
+        pass
+
+
+def show_mini():
+    if app["mini"] and not app["quitting"] and (app["hidden"] or app["minimized"]):
+        app["mini"].show()
+        place_mini()
+
+
+def notify():
+    """Có tin mới lúc cửa sổ đang cất: kêu một tiếng và hiện nút nổi."""
+    if not app["mini"]:
+        return show_window()
+    if app["hidden"] or app["minimized"]:
+        show_mini()
+        try:
+            import winsound
+            winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        except ImportError:
+            pass
+
+
+def grab_screen(path):
+    """Chụp màn hình đang có con trỏ chuột (Windows, dùng .NET có sẵn)."""
+    import clr
+    clr.AddReference("System.Drawing")
+    clr.AddReference("System.Windows.Forms")
+    from System.Drawing import Bitmap, Graphics
+    from System.Drawing.Imaging import ImageFormat
+    from System.Windows.Forms import Cursor, Screen
+    area = Screen.FromPoint(Cursor.Position).Bounds
+    bitmap = Bitmap(area.Width, area.Height)
+    graphics = Graphics.FromImage(bitmap)
+    try:
+        graphics.CopyFromScreen(area.X, area.Y, 0, 0, bitmap.Size)
+        bitmap.Save(str(path), ImageFormat.Png)
+    finally:
+        graphics.Dispose()
+        bitmap.Dispose()
+
+
+capturing = threading.Lock()
+
+
+def capture():
+    """Cất các cửa sổ của ứng dụng, chụp màn hình rồi mở khung xem trước."""
+    if not capturing.acquire(blocking=False):
+        return
+    try:
+        if app["mini"]:
+            app["mini"].hide()
+        if app["window"] and not app["minimized"]:
+            app["window"].hide()
+            app["hidden"] = True
+        time.sleep(0.6)  # chờ cửa sổ biến mất hẳn
+        SHOTS.mkdir(exist_ok=True)
+        path = SHOTS / time.strftime("bai_%Y%m%d_%H%M%S.png")
+        try:
+            grab_screen(path)
+            state.update(shot=path.name)
+        except Exception:
+            state.update(shot="")  # "" = chụp lỗi
+        changed_data()
+        show_window()
+    finally:
+        capturing.release()
+
+
+async def send_work(chat, path, caption):
+    """Gửi ảnh bài làm vào một nhóm bố mẹ đã chọn."""
+    client = await get_client()
+    sent = await client.send_file(chat, str(path), caption=caption)
+    m = parse(sent, chat, groups.get(str(chat), "Nhóm"), "Con")
+    if m:
+        store(m)
+        mark_read([f"{chat}:{m['id']}"])  # tin của con, không báo là chưa đọc
+        await fetch(m, sent)
 
 
 autostart_cache = []
@@ -532,13 +633,27 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({}, code=403)
         if self.path == "/":
             self.send(PAGE.encode(), "text/html; charset=utf-8")
+        elif self.path == "/mini":
+            self.send(MINI.encode(), "text/html; charset=utf-8")
+        elif self.path == "/api/mini":
+            with lock:
+                unread = sum(1 for k, m in messages.items()
+                             if m["chat_id"] in config.get("chats", []) and k not in seen_keys)
+            self.send({"unread": unread, "capture": os.name == "nt"})
+        elif self.path.startswith("/shot/"):
+            path = SHOTS / Path(unquote(self.path[6:])).name
+            if path.suffix == ".png" and path.is_file():
+                self.send(path.read_bytes(), "image/png")
+            else:
+                self.send({}, code=404)
         elif self.path.split("?")[0] == "/api/state":
             state["seen"] = time.time()
             if not autostart_cache:
                 autostart_cache.append(autostart())
             with lock:
                 sig = hashlib.md5(json.dumps([state["rev"], state["status"], state["update"], state["note"],
-                                              app["opened"], bool(app["window"])]).encode()).hexdigest()[:12]
+                                              app["opened"], bool(app["window"]),
+                                              state["shot"]]).encode()).hexdigest()[:12]
                 if self.path.endswith("?v=" + sig):  # không có gì mới
                     return self.send(b"", code=204)
                 chats = config.get("chats", [])
@@ -557,6 +672,8 @@ class Handler(BaseHTTPRequestHandler):
                            "autostart": autostart_cache[0], "opened": app["opened"],
                            "sig": sig, "version": VERSION, "repo": config.get("repo", REPO),
                            "update": state["update"], "note": state["note"],
+                           "shot": state["shot"], "allow_send": bool(config.get("allow_send")),
+                           "capture": os.name == "nt" and bool(app["window"]),
                            "items": [public(m) for m in items]})
         elif self.path.startswith("/file/"):
             path = FILES / Path(unquote(self.path[6:])).name
@@ -626,6 +743,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send({"error": "Hãy chọn ít nhất một nhóm."})
             with lock:
                 config["chats"] = chats  # thứ tự trong danh sách là thứ tự tab
+                config["allow_send"] = bool(data.get("allow_send"))
                 config["names"] = {str(k): str(v).strip()[:60] for k, v in data.get("names", {}).items()
                                    if str(k) in groups and str(v).strip()}
                 save_config()
@@ -643,6 +761,30 @@ class Handler(BaseHTTPRequestHandler):
                              else {"error": "Chưa tải được ảnh này."})
         elif self.path == "/api/update":
             threading.Thread(target=update, args=(True, bool(data.get("install"))), daemon=True).start()
+        elif self.path == "/api/capture":
+            threading.Thread(target=capture, daemon=True).start()
+        elif self.path == "/api/shot/close":
+            state["shot"] = None
+            changed_data()
+        elif self.path == "/api/send":
+            chat = next((c for c in config.get("chats", []) if str(c) == str(data.get("chat"))), None)
+            path = SHOTS / Path(str(data.get("shot", ""))).name
+            if not config.get("allow_send"):
+                return self.send({"error": "Bố mẹ chưa bật cho phép gửi bài."})
+            if chat is None or path.suffix != ".png" or not path.is_file():
+                return self.send({"error": "Hãy chọn nhóm và chụp lại bài."})
+            try:
+                run(send_work(chat, path, str(data.get("caption", "")).strip()[:500]))
+            except Exception as e:
+                return self.send({"error": f"Chưa gửi được: {type(e).__name__}"})
+            state["shot"] = None
+            changed_data()
+        elif self.path == "/api/show":
+            if app["window"]:
+                show_window()
+                app["opened"] += 1
+            else:
+                open_window()
         elif self.path == "/api/repo":
             if not pin_ok(data.get("pin", "")):
                 return self.send({"error": "Sai mã PIN."})
@@ -677,18 +819,12 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/api/autostart":
             autostart_cache[:] = [autostart(bool(data.get("on")))]
             changed_data()
-        elif self.path == "/api/show":
-            if app["window"]:
-                show_window()
-                app["opened"] += 1
-                app["window"].restore()
-            else:
-                open_window()
         elif self.path == "/api/quit":
             self.send({})
             app["quitting"] = True
-            if app["window"]:
-                app["window"].destroy()
+            for name in ("mini", "window"):
+                if app[name]:
+                    app[name].destroy()
             threading.Thread(target=self.server.shutdown).start()
             return
         self.send({})
@@ -777,6 +913,7 @@ article{box-shadow:0 2px 10px #1c20300d;transition:box-shadow .2s}article:hover{
 .vbar{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;gap:4px;padding:6px;border-radius:24px;background:#1c1e27e6;white-space:nowrap;max-width:100%;overflow-x:auto}
 .viewer .nav{position:absolute;top:50%;transform:translateY(-50%);width:52px;height:72px;font-size:36px}.prev{left:12px}.next{right:12px}
 .vnote{position:absolute;left:0;right:0;top:45%;text-align:center;pointer-events:none}
+.modal{position:fixed;inset:0;z-index:90;background:#000a;display:flex;padding:12px;overflow:auto}.modal .box{margin:auto;width:100%;max-width:640px;padding:16px}.modal img{display:block;max-width:100%;max-height:45vh;margin:8px auto;border:2px solid var(--line);border-radius:10px}.modal select{width:100%;padding:10px}.modal input{margin-top:8px}.modal .row{flex-wrap:wrap}
 .sticky{position:sticky;top:0;z-index:20;background:var(--bg);padding:8px 0}.sticky .tabs{margin-top:0}.sticky:not(:has(>:not([hidden]))){display:none}
 .down{position:fixed;right:20px;bottom:20px;z-index:30;width:56px;height:56px;padding:0;border-radius:50%;text-align:center;font-size:30px;font-weight:800;background:var(--accent);color:var(--card);box-shadow:0 6px 20px #0005}.down:hover{background:var(--accent);filter:brightness(1.1)}.down[hidden]{display:none}
 </style></head><body><div id="root"></div><script>
@@ -885,6 +1022,32 @@ function openViewer(start){
  addEventListener("keydown",key,true);addEventListener("resize",resize);
  document.body.append(box);document.body.style.overflow="hidden";viewer=box;load()}
 async function openFile(m){const r=await post("/api/open",{id:m.key});if(r.error)alert(r.error);else if(m.unread)setRead([m],true)}
+// khung xem lại ảnh bài làm trước khi gửi
+let modal=null,shotName=null;
+function shotDialog(){
+ if(data.shot===shotName)return;shotName=data.shot;modal?.remove();modal=null;
+ if(shotName===null)return;
+ const err=$("p",{className:"meta"});
+ const shut=async()=>{await post("/api/shot/close");last="";refresh()};
+ const again=$("button",{textContent:"📸 Chụp lại",onclick:async()=>{await shut();post("/api/capture")}});
+ const cancel=$("button",{textContent:"Đóng",onclick:shut});
+ const box=$("div",{className:"box",role:"dialog",ariaLabel:"Gửi bài làm"},$("h2",{textContent:"📸 Bài làm của con"}));
+ if(!shotName)box.append($("p",{textContent:"Chưa chụp được màn hình. Con thử lại nhé."}),$("div",{className:"row"},again,cancel));
+ else{
+  box.append($("img",{src:"/shot/"+shotName,alt:"Ảnh vừa chụp"}));
+  if(!data.allow_send)box.append($("p",{textContent:"Ảnh đã lưu trên máy. Muốn gửi vào nhóm, nhờ bố mẹ bật trong phần Cài đặt nhóm."}),$("div",{className:"row"},again,cancel));
+  else{
+   const chat=$("select",{ariaLabel:"Gửi vào nhóm"},$("option",{value:"",textContent:"— Chọn nhóm để gửi —"}),...data.chats.map(id=>$("option",{value:id,textContent:data.groups[id]||"Nhóm"})));
+   if(data.chats.includes(tab))chat.value=tab;
+   const caption=$("input",{placeholder:"Lời nhắn, ví dụ: Con nộp bài Toán ạ",maxLength:500,ariaLabel:"Lời nhắn"});
+   const send=$("button",{className:"primary",textContent:"📤 Gửi vào nhóm",onclick:async()=>{
+    if(!chat.value){err.textContent="Con chọn nhóm trước nhé.";return}
+    if(!confirm("Gửi ảnh này vào nhóm “"+chat.selectedOptions[0].textContent+"”? Mọi người trong nhóm sẽ thấy."))return;
+    send.disabled=true;err.textContent="Đang gửi...";
+    let r;try{r=await post("/api/send",{shot:shotName,chat:chat.value,caption:caption.value})}catch(e){r={error:"Không liên lạc được với ứng dụng."}}
+    send.disabled=false;err.textContent=r.error||"";if(!r.error){last="";await refresh();alert("Đã gửi bài. Giỏi lắm!")}}});
+   box.append(chat,caption,$("div",{className:"row"},send,again,cancel),err)}}
+ modal=$("div",{className:"modal"},box);document.body.append(modal)}
 function inTab(){return data.items.filter(m=>tab=="all"||String(m.chat_id)==tab)}
 function shown(){return ordered(inTab().filter(m=>{const h=haystack(m);return FILTERS[filter][1](m)&&words().every(w=>h.includes(w))}))}
 function setPicking(on){picking=on;picked.clear();list()}
@@ -962,7 +1125,8 @@ function shell(){
  ui.check=tool("🔄 Cập nhật ứng dụng",async()=>{ui.note.textContent="Đang kiểm tra cập nhật...";await post("/api/update",{install:true});setTimeout(()=>{last="";refresh()},1500)});ui.note=$("div",{className:"meta"});
  parent.append(ui.check,ui.note);
  ui.parent=parent.firstChild;
- const foot=$("div",{className:"foot"},parent,
+ ui.shot=tool("📸 Chụp bài làm",()=>post("/api/capture"));
+ const foot=$("div",{className:"foot"},ui.shot,parent,
   data.app?"":tool("🔔 Bật thông báo",()=>window.Notification&&Notification.requestPermission()),
   themePicker(),
   tool("🔎 Chữ to / nhỏ",()=>{const big=store.get("big")!="1";store.set("big",big?"1":"0");setBig(big)}),
@@ -1017,8 +1181,10 @@ function groupForm(box){
  const saved=$("p",{className:"meta"});
  box.append($("h2",{textContent:"Cập nhật từ xa"}),$("div",{className:"row"},repo),
   action("Lưu nguồn cập nhật","/api/repo",()=>({pin:draft.pin,repo:repo.value}),()=>{saved.textContent="Đã lưu.";last="";refresh()},saved),saved,$("h2",{textContent:"Nhóm hiển thị"}));
+ draft.allow??=data.allow_send;
  box.append(rows,draft.order.length?"":$("p",{textContent:"Tài khoản này chưa ở trong nhóm nào."}),
-  action("Lưu","/api/groups",()=>({pin:draft.pin,chats:draft.order.filter(id=>draft.on.has(id)),names:Object.fromEntries(Object.entries(draft.names).filter(([id,v])=>v!=draft.groups[id]))}),()=>{tab="all";picked.clear();known=null;close()},err),
+  $("label",{className:"pick row"},$("input",{type:"checkbox",checked:draft.allow,onchange:e=>draft.allow=e.target.checked}),$("span",{textContent:"Cho phép con gửi ảnh bài làm vào nhóm (gửi bằng tài khoản đang đăng nhập)"})),
+  action("Lưu","/api/groups",()=>({pin:draft.pin,allow_send:draft.allow,chats:draft.order.filter(id=>draft.on.has(id)),names:Object.fromEntries(Object.entries(draft.names).filter(([id,v])=>v!=draft.groups[id]))}),()=>{tab="all";picked.clear();known=null;close()},err),
   err,$("button",{textContent:"Đăng xuất Telegram",onclick:async()=>{if(!confirm("Đăng xuất khỏi Telegram trên máy này?"))return;const r=await post("/api/logout",{pin:draft.pin});if(r.error){err.textContent=r.error;return}draft=null;last="";refresh()}}))}
 function setup(){
  draft=draft||newDraft();
@@ -1055,6 +1221,7 @@ async function refresh(){
  ui.note.textContent="Phiên bản "+data.version+(data.note?" · "+data.note:"");
  ui.parent.textContent="👨‍👩‍👧 Dành cho bố mẹ"+(data.update?" 🔴":"");
  ui.check.textContent=data.update?"⬇️ Cập nhật lên bản "+data.update:"🔄 Cập nhật ứng dụng";
+ ui.shot.hidden=!data.capture;shotDialog();
  ui.auto.hidden=data.autostart===null;
  ui.auto.textContent=data.autostart?"✅ Tự chạy khi bật máy (bấm để tắt)":"▶️ Bật tự chạy khi bật máy";
  const ids=new Set(data.items.map(m=>m.key));
@@ -1069,6 +1236,19 @@ const timer=setInterval(refresh,2000);refresh();
 </script></body></html>"""
 
 
+MINI = r"""<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Tin mới</title><style>
+*{box-sizing:border-box}body{margin:0;height:100vh;display:flex;gap:6px;padding:6px;background:#26304d;font:700 15px "Segoe UI",system-ui,sans-serif;overflow:hidden;user-select:none}
+button{font:inherit;border:0;border-radius:14px;cursor:pointer;color:#fff;background:#5b4be0}#open{flex:1}#open.new{background:#d92d5b;animation:blink 1s infinite alternate}#shot{background:#1f8a4c}button[hidden]{display:none}
+@keyframes blink{to{filter:brightness(1.35)}}
+</style></head><body><button id="open">📚 Mở bài học</button><button id="shot" title="Chụp màn hình bài làm" hidden>📸 Chụp bài</button><script>
+const post=u=>fetch(u,{method:"POST",headers:{"X-App":"1"},body:"{}"});
+const open_=document.getElementById("open"),shot=document.getElementById("shot");
+open_.onclick=()=>post("/api/show");shot.onclick=()=>post("/api/capture");
+async function poll(){try{const d=await(await fetch("/api/mini")).json();open_.textContent=d.unread?"🔔 "+d.unread+" tin mới":"📚 Mở bài học";open_.classList.toggle("new",d.unread>0);shot.hidden=!d.capture}catch(e){}}
+setInterval(poll,2000);poll();
+</script></body></html>"""
+
+
 def on_closing():
     """Bấm X: chỉ ẩn cửa sổ để tiếp tục nhận tin."""
     if app["quitting"]:
@@ -1077,9 +1257,21 @@ def on_closing():
     def hide():
         app["window"].hide()
         app["hidden"] = True
+        show_mini()
 
     threading.Timer(0.1, hide).start()  # gọi ngoài trình xử lý để tránh treo
     return False
+
+
+def on_minimized():
+    app["minimized"] = True
+    threading.Timer(0.1, show_mini).start()
+
+
+def on_restored():
+    app["minimized"] = app["hidden"] = False
+    if app["mini"]:
+        threading.Timer(0.1, app["mini"].hide).start()
 
 
 def allow_shutdown():
@@ -1095,6 +1287,10 @@ def allow_shutdown():
                 args.Cancel = False
 
         app["window"].native.FormClosing += closing
+        if app["mini"]:
+            app["mini"].events.loaded.wait(30)
+            app["mini"].native.FormClosing += closing
+            show_mini()  # trường hợp khởi động ở chế độ nền
     except Exception:
         pass
 
@@ -1108,11 +1304,21 @@ def run_window(background):
                                               text_select=True)
         app["hidden"] = background
         app["window"].events.closing += on_closing
+        app["window"].events.minimized += on_minimized
+        app["window"].events.restored += on_restored
+        app["window"].events.maximized += on_restored
+        try:  # nút nổi ở góc màn hình; lỗi thì ứng dụng vẫn chạy như cũ
+            app["mini"] = webview.create_window("Smart Học Tập - tin mới", URL + "mini", width=260, height=76,
+                                                min_size=(200, 60), frameless=True, on_top=True,
+                                                resizable=False, hidden=True)
+            app["mini"].events.closing += lambda: app["quitting"]
+        except Exception:
+            app["mini"] = None
         # private_mode=False: nhớ giao diện, cỡ chữ, cách sắp xếp
         webview.start(allow_shutdown, private_mode=False, storage_path=str(BASE / "webview"))
         return True
     except Exception:
-        app["window"] = None
+        app["window"] = app["mini"] = None
         return False
 
 
