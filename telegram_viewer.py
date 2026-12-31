@@ -961,7 +961,7 @@ article.unread{border-color:#ff9f43;box-shadow:0 0 0 4px #ff9f4333}
 .file{padding:14px}.ext{font-size:14px;padding:10px}.theme{border-radius:20px}.theme button{padding:6px 2px}.day{font-weight:800}
 .brand{display:flex;align-items:center;gap:10px;font-size:21px}.brand img{width:40px;height:40px}
 /* co giãn theo cửa sổ: nội dung không bao giờ đẩy trang rộng quá màn hình */
-.app{grid-template-columns:250px minmax(0,1fr)}main{min-width:0}.tabs{max-width:100%}
+.app{grid-template-columns:var(--sidebar-width,250px) minmax(0,1fr)}main{min-width:0}.tabs{max-width:100%}
 aside{height:calc(100vh / var(--zoom,1))}.app{min-height:calc(100vh / var(--zoom,1))}aside>*{flex-shrink:0}
 article,.alert,.file{min-width:0;max-width:100%}.meta,.day{overflow-wrap:anywhere}article img{height:auto}.tools select{max-width:45%}
 @media(max-width:1000px){.app{grid-template-columns:var(--sidebar-width,224px) minmax(0,1fr)}main{padding:12px}aside{padding:14px 8px}.brand{font-size:17px}.brand img{width:32px;height:32px}.theme button{flex:auto;padding:5px 2px;font-size:11px}summary{padding:8px 6px;font-size:13px}body{font-size:16px}nav button,.foot button{padding:8px 10px}.tabs button{padding:7px 10px}article{padding:12px}}
