@@ -30,7 +30,7 @@ else:
 CONFIG, HISTORY, FILES = BASE / "config.json", BASE / "history.jsonl", BASE / "tai_lieu"
 PORT = int(os.environ.get("TV_PORT", 8765))
 URL = f"http://127.0.0.1:{PORT}/"
-VERSION = "2.5"  # tăng số này mỗi lần phát hành bản mới
+VERSION = "2.4"  # tăng số này mỗi lần phát hành bản mới
 SETUP = "SmartHocTap-Setup.exe"
 REPO = "PinyinCode/Telegram"  # kho GitHub chứa bản cập nhật
 SESSION = BASE / "telegram.session"  # ai có tệp này là vào được tài khoản
@@ -219,7 +219,6 @@ def install_update(found):
     subprocess.Popen([str(path), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
                       "/BG=--background" if app["hidden"] else "/BG="],
                      env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"))
-    state["note"] = f"Đã tải bản {version}; đang khởi chạy bộ cài đặt..."
 
 
 updating = threading.Lock()
@@ -230,24 +229,17 @@ def update(manual=False, install=False):
     if not config.get("repo", REPO):
         state["note"] = "Chưa đặt nguồn cập nhật (bố mẹ vào Cài đặt nhóm)." if manual else ""
         return
-    # Khi người dùng chủ động cài, phải chờ lượt kiểm tra nền đang chạy.
-    # Trước đây acquire(False) làm mất yêu cầu cài nếu trùng lúc update_loop kiểm tra.
-    if install:
-        state["note"] = "Đang chờ tiến trình kiểm tra hiện tại kết thúc..."
-    if not updating.acquire(blocking=install):
+    if not updating.acquire(blocking=False):
         return
     try:
         if manual:
-            state["note"] = "Đang kiểm tra bản cập nhật..."
+            state["note"] = "Đang kiểm tra cập nhật..."
         found = check_update()
         if found and (install or (not manual and app["hidden"] and config.get("tried") != found[0])):
             state["note"] = "Đang tải bản mới..."
             install_update(found)
         elif manual:
-            if install and not found:
-                state["note"] = "Không có phiên bản mới hơn để cài đặt."
-            else:
-                state["note"] = f"Có bản mới {found[0]}." if found else "Đang dùng bản mới nhất."
+            state["note"] = f"Có bản mới {found[0]}." if found else "Đang dùng bản mới nhất."
     except urllib.error.HTTPError as e:
         state["note"] = ("Không tìm thấy bản phát hành trên GitHub." if e.code == 404
                          else f"GitHub báo lỗi {e.code}.") if manual else ""
@@ -644,9 +636,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send({"file": "/file/" + quote(path.name)} if path
                              else {"error": "Chưa tải được ảnh này."})
         elif self.path == "/api/update":
-            install = bool(data.get("install"))
-            state["note"] = "Đang chuẩn bị tải và cài đặt..." if install else "Đang kiểm tra cập nhật..."
-            threading.Thread(target=update, args=(True, install), daemon=True).start()
+            threading.Thread(target=update, args=(True, bool(data.get("install"))), daemon=True).start()
         elif self.path == "/api/repo":
             if not pin_ok(data.get("pin", "")):
                 return self.send({"error": "Sai mã PIN."})
@@ -961,8 +951,7 @@ function shell(){
  ui.auto=tool("",async()=>{await post("/api/autostart",{on:!data.autostart});last="";refresh()});
  parent.append(ui.auto);
  ui.check=tool("🔄 Kiểm tra cập nhật",async()=>{ui.note.textContent="Đang kiểm tra cập nhật...";await post("/api/update");setTimeout(()=>{last="";refresh()},1500)});ui.note=$("div",{className:"meta"});
- parent.append(ui.check,ui.note);
- const foot=$("div",{className:"foot"},parent,
+ const foot=$("div",{className:"foot"},parent,ui.check,ui.note,
   data.app?"":tool("🔔 Bật thông báo",()=>window.Notification&&Notification.requestPermission()),
   themePicker(),
   tool("🔎 Chữ to / nhỏ",()=>{const big=store.get("big")!="1";store.set("big",big?"1":"0");document.documentElement.style.zoom=big?1.15:1}),
@@ -1047,7 +1036,7 @@ async function refresh(){
  ui.status.textContent=data.status=="online"?"● Đang cập nhật":data.status;
  ui.note.textContent="Phiên bản "+data.version+(data.note?" · "+data.note:"");
  ui.upd.hidden=!data.update;
- if(data.update)ui.upd.replaceChildren($("span",{textContent:data.note||"✨ Có bản mới "+data.update}),$("button",{textContent:"Cập nhật ngay",onclick:async e=>{const b=e.target;b.disabled=true;b.textContent="Đang tải và cài đặt...";try{const r=await post("/api/update",{install:true});if(r.error){b.disabled=false;b.textContent="Thử cập nhật lại";ui.note.textContent=r.error}}catch(x){b.disabled=false;b.textContent="Thử cập nhật lại";ui.note.textContent="Không gửi được yêu cầu cập nhật."}last="";refresh()}}));
+ if(data.update)ui.upd.replaceChildren($("span",{textContent:data.note||"✨ Có bản mới "+data.update}),$("button",{textContent:"Cập nhật ngay",onclick:async()=>{await post("/api/update",{install:true});refresh()}}));
  ui.auto.hidden=data.autostart===null;
  ui.auto.textContent=data.autostart?"✅ Tự chạy khi bật máy (bấm để tắt)":"▶️ Bật tự chạy khi bật máy";
  const ids=new Set(data.items.map(m=>m.key));
